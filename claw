@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEPLOYMENTS_DIR="$ROOT_DIR/deployments"
+
+source "$ROOT_DIR/lib/generate.sh"
+source "$ROOT_DIR/lib/scale.sh"
+source "$ROOT_DIR/lib/test.sh"
+
+require_cmd docker
+require_cmd yq
+
+usage() {
+  cat <<'EOF'
+Usage:
+  ./claw deploy <purpose-file>
+  ./claw stop <purpose-name>
+  ./claw start <purpose-name>
+  ./claw destroy <purpose-name>
+  ./claw status [purpose-name]
+  ./claw logs <purpose-name> [service]
+  ./claw scale <purpose-name> add <worker-name> <model> "<soul>"
+  ./claw scale <purpose-name> remove <worker-name> [--keep-data]
+  ./claw list
+  ./claw backup <purpose-name>
+  ./claw restore <purpose-name> <backup-dir>
+  ./claw test
+
+Dependencies:
+  - bash
+  - yq
+  - docker (with compose plugin)
+EOF
+}
+
+deployment_dir() {
+  local purpose_name="$1"
+  printf "%s/%s" "$DEPLOYMENTS_DIR" "$purpose_name"
+}
+
+compose_file() {
+  local purpose_name="$1"
+  printf "%s/docker-compose.yml" "$(deployment_dir "$purpose_name")"
+}
+
+project_name() {
+  local purpose_name="$1"
+  printf "openclaw-%s" "$purpose_name"
+}
+
+compose_cmd() {
+  local purpose_name="$1"
+  shift
+  docker compose \
+    --project-name "$(project_name "$purpose_name")" \
+    --file "$(compose_file "$purpose_name")" \
+    "$@"
+}
+
+ensure_deployment_exists() {
+  local purpose_name="$1"
+  [ -f "$(compose_file "$purpose_name")" ] || {
+    printf "deployment not found: %s\n" "$purpose_name" >&2
+    exit 1
+  }
+}
+
+volume_names_from_purpose() {
+  local purpose_yaml="$1"
+  local purpose_name worker
+  purpose_name="$(yq -r '.name' "$purpose_yaml")"
+  printf "%s\n" "${purpose_name}-master-config"
+  printf "%s\n" "${purpose_name}-master-workspace"
+  printf "%s\n" "${purpose_name}-shared"
+  while IFS= read -r worker; do
+    [ -n "$worker" ] || continue
+    printf "%s\n" "${purpose_name}-${worker}-config"
+    printf "%s\n" "${purpose_name}-${worker}-workspace"
+  done < <(yq -r '.workers | keys | .[]' "$purpose_yaml")
+}
+
+cmd_deploy() {
+  local purpose_file="$1"
+  local purpose_name out_dir
+
+  [ -f "$purpose_file" ] || {
+    printf "purpose file not found: %s\n" "$purpose_file" >&2
+    exit 1
+  }
+
+  purpose_name="$(yq -r '.name' "$purpose_file")"
+  [ -n "$purpose_name" ] && [ "$purpose_name" != "null" ] || {
+    printf "purpose file is missing .name\n" >&2
+    exit 1
+  }
+
+  mkdir -p "$DEPLOYMENTS_DIR"
+  out_dir="$DEPLOYMENTS_DIR/$purpose_name"
+  generate_deployment "$purpose_file" "$out_dir"
+  compose_cmd "$purpose_name" up -d
+  printf "deployed: %s\n" "$purpose_name"
+}
+
+cmd_stop() {
+  local purpose_name="$1"
+  ensure_deployment_exists "$purpose_name"
+  compose_cmd "$purpose_name" stop
+}
+
+cmd_start() {
+  local purpose_name="$1"
+  ensure_deployment_exists "$purpose_name"
+  compose_cmd "$purpose_name" start
+}
+
+cmd_destroy() {
+  local purpose_name="$1"
+  ensure_deployment_exists "$purpose_name"
+  compose_cmd "$purpose_name" down --volumes --remove-orphans
+}
+
+cmd_status() {
+  local purpose_name="${1:-}"
+
+  if [ -n "$purpose_name" ]; then
+    ensure_deployment_exists "$purpose_name"
+    compose_cmd "$purpose_name" ps
+    return
+  fi
+
+  if [ ! -d "$DEPLOYMENTS_DIR" ]; then
+    printf "no deployments found\n"
+    return
+  fi
+
+  local dir name
+  for dir in "$DEPLOYMENTS_DIR"/*; do
+    [ -d "$dir" ] || continue
+    name="$(basename "$dir")"
+    printf "[%s]\n" "$name"
+    compose_cmd "$name" ps || true
+    printf "\n"
+  done
+}
+
+cmd_logs() {
+  local purpose_name="$1"
+  local service="${2:-}"
+  ensure_deployment_exists "$purpose_name"
+  if [ -n "$service" ]; then
+    compose_cmd "$purpose_name" logs -f "$service"
+  else
+    compose_cmd "$purpose_name" logs -f
+  fi
+}
+
+cmd_scale() {
+  local purpose_name="$1"
+  local action="$2"
+
+  ensure_deployment_exists "$purpose_name"
+
+  case "$action" in
+    add)
+      [ "$#" -eq 5 ] || {
+        printf "usage: ./claw scale <purpose> add <worker-name> <model> \"<soul>\"\n" >&2
+        exit 1
+      }
+      scale_add_worker "$purpose_name" "$3" "$4" "$5"
+      ;;
+    remove)
+      [ "$#" -ge 3 ] || {
+        printf "usage: ./claw scale <purpose> remove <worker-name> [--keep-data]\n" >&2
+        exit 1
+      }
+      scale_remove_worker "$purpose_name" "$3" "${4:-}"
+      ;;
+    *)
+      printf "unknown scale action: %s\n" "$action" >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd_list() {
+  if [ ! -d "$DEPLOYMENTS_DIR" ]; then
+    printf "no deployments found\n"
+    return
+  fi
+
+  local dir
+  for dir in "$DEPLOYMENTS_DIR"/*; do
+    [ -d "$dir" ] || continue
+    printf "%s\n" "$(basename "$dir")"
+  done
+}
+
+cmd_backup() {
+  local purpose_name="$1"
+  local deploy_dir purpose_file backup_root backup_dir volume
+
+  ensure_deployment_exists "$purpose_name"
+  deploy_dir="$(deployment_dir "$purpose_name")"
+  purpose_file="$deploy_dir/purpose.yaml"
+
+  backup_root="$ROOT_DIR/backups"
+  mkdir -p "$backup_root"
+  backup_dir="$backup_root/${purpose_name}-$(date +%Y%m%d%H%M%S)"
+  mkdir -p "$backup_dir"
+
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    docker run --rm \
+      -v "$volume:/data" \
+      -v "$backup_dir:/backup" \
+      alpine:3.20 \
+      sh -c "tar -czf /backup/${volume}.tar.gz -C /data ."
+  done < <(volume_names_from_purpose "$purpose_file")
+
+  printf "%s\n" "$backup_dir"
+}
+
+cmd_restore() {
+  local purpose_name="$1"
+  local backup_dir="$2"
+  local deploy_dir purpose_file volume archive
+
+  ensure_deployment_exists "$purpose_name"
+  [ -d "$backup_dir" ] || {
+    printf "backup dir not found: %s\n" "$backup_dir" >&2
+    exit 1
+  }
+
+  deploy_dir="$(deployment_dir "$purpose_name")"
+  purpose_file="$deploy_dir/purpose.yaml"
+
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    archive="$backup_dir/${volume}.tar.gz"
+    [ -f "$archive" ] || continue
+    docker volume create "$volume" >/dev/null
+    docker run --rm \
+      -v "$volume:/data" \
+      -v "$backup_dir:/backup" \
+      alpine:3.20 \
+      sh -c "rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -xzf /backup/${volume}.tar.gz -C /data"
+  done < <(volume_names_from_purpose "$purpose_file")
+}
+
+main() {
+  local cmd="${1:-}"
+
+  case "$cmd" in
+    deploy)
+      [ "$#" -eq 2 ] || { usage; exit 1; }
+      cmd_deploy "$2"
+      ;;
+    stop)
+      [ "$#" -eq 2 ] || { usage; exit 1; }
+      cmd_stop "$2"
+      ;;
+    start)
+      [ "$#" -eq 2 ] || { usage; exit 1; }
+      cmd_start "$2"
+      ;;
+    destroy)
+      [ "$#" -eq 2 ] || { usage; exit 1; }
+      cmd_destroy "$2"
+      ;;
+    status)
+      [ "$#" -le 2 ] || { usage; exit 1; }
+      cmd_status "${2:-}"
+      ;;
+    logs)
+      [ "$#" -ge 2 ] && [ "$#" -le 3 ] || { usage; exit 1; }
+      cmd_logs "$2" "${3:-}"
+      ;;
+    scale)
+      [ "$#" -ge 4 ] || { usage; exit 1; }
+      cmd_scale "$2" "$3" "${@:4}"
+      ;;
+    list)
+      [ "$#" -eq 1 ] || { usage; exit 1; }
+      cmd_list
+      ;;
+    backup)
+      [ "$#" -eq 2 ] || { usage; exit 1; }
+      cmd_backup "$2"
+      ;;
+    restore)
+      [ "$#" -eq 3 ] || { usage; exit 1; }
+      cmd_restore "$2" "$3"
+      ;;
+    test)
+      [ "$#" -eq 1 ] || { usage; exit 1; }
+      run_tests
+      ;;
+    *)
+      usage
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"
