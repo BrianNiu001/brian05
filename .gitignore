@@ -1,0 +1,9 @@
+# Generated deployment artifacts
+deployments/
+
+# Volume backups
+backups/
+
+# Environment secrets
+.env
+*.env.local
