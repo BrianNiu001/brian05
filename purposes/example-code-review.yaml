@@ -1,0 +1,44 @@
+name: code-review-team
+description: "Automated code review and PR analysis"
+
+feishu:
+  app_id: "${FEISHU_APP_ID}"
+  app_secret: "${FEISHU_APP_SECRET}"
+  encrypt_key: "${FEISHU_ENCRYPT_KEY}"
+  verification_token: "${FEISHU_VERIFICATION_TOKEN}"
+
+master:
+  model: "anthropic/claude-sonnet-4-20250514"
+  soul: |
+    You are the Master orchestrator for a code review team.
+    Route pull request reviews to the code-reviewer worker.
+    Route documentation and report tasks to the doc-writer worker.
+  resources:
+    cpus: "2.0"
+    memory: "4G"
+
+workers:
+  code-reviewer:
+    model: "anthropic/claude-sonnet-4-20250514"
+    soul: |
+      You are a code review specialist.
+      Analyze diffs, identify bugs, security issues, and style violations.
+      Spawn sub-workers for parallel analysis of large PRs.
+    routing_keywords: ["code", "review", "PR", "pull request", "diff", "bug", "security"]
+    resources:
+      cpus: "1.0"
+      memory: "2G"
+
+  doc-writer:
+    model: "anthropic/claude-haiku-4-20250514"
+    soul: |
+      You are a documentation writer.
+      Produce clear, concise technical documentation from code review findings.
+      Convert analysis into actionable summaries for engineering teams.
+    routing_keywords: ["document", "write", "summarize", "report", "notes"]
+    resources:
+      cpus: "1.0"
+      memory: "2G"
+
+env:
+  LLM_BASE_URL: "https://api.anthropic.com/v1"

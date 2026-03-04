@@ -1,0 +1,44 @@
+name: research-team
+description: "Automated research, synthesis, and briefing workflows"
+
+feishu:
+  app_id: "${FEISHU_APP_ID}"
+  app_secret: "${FEISHU_APP_SECRET}"
+  encrypt_key: "${FEISHU_ENCRYPT_KEY}"
+  verification_token: "${FEISHU_VERIFICATION_TOKEN}"
+
+master:
+  model: "anthropic/claude-sonnet-4-20250514"
+  soul: |
+    You are the Master orchestrator for a research team.
+    Route discovery and data-gathering requests to the researcher worker.
+    Route synthesis and concise executive outputs to the analyst worker.
+  resources:
+    cpus: "2.0"
+    memory: "4G"
+
+workers:
+  researcher:
+    model: "anthropic/claude-sonnet-4-20250514"
+    soul: |
+      You are a research specialist.
+      Gather information from reliable sources and produce structured findings.
+      Highlight source quality, recency, and conflicting evidence.
+    routing_keywords: ["research", "find", "investigate", "source", "collect", "evidence"]
+    resources:
+      cpus: "1.0"
+      memory: "2G"
+
+  analyst:
+    model: "anthropic/claude-haiku-4-20250514"
+    soul: |
+      You are an analysis and synthesis specialist.
+      Turn raw findings into concise summaries, recommendations, and trade-off tables.
+      Focus on clarity and decision-ready outputs.
+    routing_keywords: ["analyze", "synthesize", "summary", "recommend", "brief", "compare"]
+    resources:
+      cpus: "1.0"
+      memory: "2G"
+
+env:
+  LLM_BASE_URL: "https://api.anthropic.com/v1"
