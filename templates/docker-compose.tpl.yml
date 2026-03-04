@@ -1,0 +1,19 @@
+version: "3.8"
+
+name: ${PURPOSE_NAME}
+
+networks:
+  feishu:
+    name: ${PURPOSE_NAME}-feishu
+    driver: bridge
+  agents:
+    name: ${PURPOSE_NAME}-agents
+    driver: bridge
+    internal: true
+
+volumes:
+  shared:
+    name: ${PURPOSE_NAME}-shared
+
+services:
+  {}

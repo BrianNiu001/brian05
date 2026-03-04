@@ -1,0 +1,19 @@
+{
+  "LLM_MODEL": "{{MASTER_MODEL}}",
+  "AGENT_MEMORY_ENABLED": "true",
+  "DEFAULT_AGENT": "MasterOrchestrator",
+  "SECURITY_ANALYZER": "true",
+  "channels": {
+    "feishu": {
+      "plugin": "@openclaw/feishu",
+      "appId": "{{FEISHU_APP_ID}}",
+      "appSecret": "{{FEISHU_APP_SECRET}}",
+      "encryptKey": "{{FEISHU_ENCRYPT_KEY}}",
+      "verificationToken": "{{FEISHU_VERIFICATION_TOKEN}}"
+    }
+  },
+  "multi_agent_routing": {
+    "enabled": true,
+    "routes": "{{ROUTES_BLOCK}}"
+  }
+}
